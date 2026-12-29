@@ -3,6 +3,7 @@ import { sql } from "@/lib/db";
 import { ok, err } from "@/lib/api-utils";
 import { escapeHtml } from "@/lib/sanitize";
 import { normalizeUrl } from "@/lib/normalize-url";
+import { pageReviewStatus } from "@/lib/page-review-status";
 
 // GET /api/corrections?url=<url> — browser extension endpoint
 // Returns corrections, affirmations, and translations for a given URL.
@@ -52,6 +53,18 @@ export async function GET(request: NextRequest) {
       WHERE s.status IN ('approved', 'consensus')
         AND s.normalized_url = ${normalizedUrl}
       ORDER BY s.created_at DESC
+    `;
+
+    // Existing public submission outcomes distinguish "no record" from a
+    // completed review. Lookup does not record browsing or private AI checks.
+    const statusResult = await sql`
+      SELECT
+        COUNT(*) FILTER (WHERE status IN ('approved','consensus','rejected','consensus_rejected','upheld','dismissed')) AS completed,
+        COUNT(*) FILTER (WHERE status IN ('pending_jury','di_pending','pending_review','cross_review','disputed')) AS pending,
+        COUNT(*) FILTER (WHERE status IN ('approved','consensus') AND submission_type = 'correction') AS corrections,
+        COUNT(*) FILTER (WHERE status IN ('approved','consensus') AND submission_type = 'affirmation') AS affirmations,
+        MAX(resolved_at) FILTER (WHERE status IN ('approved','consensus','rejected','consensus_rejected','upheld','dismissed')) AS last_reviewed_at
+      FROM submissions WHERE normalized_url = ${normalizedUrl}
     `;
 
     // Step 2: For each submission, get evidence and inline edits
@@ -147,12 +160,13 @@ export async function GET(request: NextRequest) {
       affirmations,
       translations,
       meta: {
+        review: pageReviewStatus(statusResult.rows[0]),
         totalReviews: corrections.length + affirmations.length,
         highestConsensus: subsResult.rows.some((s: Record<string, unknown>) => s.status === "consensus"),
       },
     });
   } catch (e) {
-    console.error("Error fetching corrections:", e);
+    console.error("Error fetching corrections");
     return err("Internal error", 500);
   }
 }
